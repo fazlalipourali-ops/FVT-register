@@ -1,0 +1,13 @@
+# Every evening after 22:00 Tehran time, ask the sign-up site to send tomorrow's class plan
+# to the «هماهنگی کلاس‌ها» Telegram group. The site sends it only once a day, so the second run is a safety net.
+name: nightly-plan
+on:
+  schedule:
+    - cron: '37 18 * * *'
+    - cron: '7 19 * * *'
+  workflow_dispatch:
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - run: curl -fsS --max-time 60 'https://fullvocaltechnique.com/register/api.php?a=nightly' || true
