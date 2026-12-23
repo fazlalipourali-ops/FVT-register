@@ -1,0 +1,68 @@
+# 🚨 Outage watch (Ali 2026-12-23): every 15 minutes check the app, the sign-up page and the panel API.
+# Two failed checks in a row → one Telegram alert to Ali; when it works again → one «✅ back» message.
+# Needs two repository secrets (Settings → Secrets and variables → Actions):
+#   TG_TOKEN = the sign-up bot's token   ·   TG_CHAT = Ali's Telegram ID (shown in the panel card «🚨 هشدار خرابی»)
+# Without them it still runs, it just cannot send. Each run also wakes the site, so the nightly backup never waits for a visitor.
+name: outage-watch
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+concurrency: { group: outage-watch, cancel-in-progress: false }
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Last state
+        uses: actions/cache/restore@v4
+        with:
+          path: state
+          key: watch-state-${{ github.run_id }}
+          restore-keys: watch-state-
+      - name: Check and tell
+        env:
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_CHAT: ${{ secrets.TG_CHAT }}
+          TEST: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
+        run: |
+          mkdir -p state; touch state/s; . state/s 2>/dev/null || true
+          FAILS=${FAILS:-0}; ALERTED=${ALERTED:-0}; SINCE=${SINCE:-0}
+          now=$(date +%s); tt() { TZ=Asia/Tehran date -d "@$1" +%H:%M; }
+          chk() { # name url must-contain
+            body=$(curl -sS -L --max-time 25 -A 'FVT-watch' -w '\n%{http_code}' "$2" 2>/dev/null) || { echo 0; return; }
+            code=$(printf '%s' "$body" | tail -n1); txt=$(printf '%s' "$body" | sed '$d')
+            if [ "$code" = 200 ] && printf '%s' "$txt" | grep -q "$3"; then echo 1; else echo 0; fi; }
+          A=$(chk app 'https://fullvocaltechnique.com/voicegraph/' 'VoiceGraph')
+          R=$(chk reg 'https://fullvocaltechnique.com/register/' 'FVT')
+          P=$(chk api 'https://fullvocaltechnique.com/register/api.php?a=pub' '{')
+          echo "app=$A register=$R api=$P fails=$FAILS alerted=$ALERTED"
+          mark() { [ "$1" = 1 ] && echo "✅ $2 سالم است" || echo "❌ $2"; }
+          send() { [ -n "$TG_TOKEN" ] && [ -n "$TG_CHAT" ] || { echo "no secrets — not sent"; return; }
+            curl -sS --max-time 20 "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" --data-urlencode "chat_id=${TG_CHAT}" --data-urlencode "text=$1" >/dev/null || true; }
+          if [ -n "$TEST" ]; then send "🧪 نگهبان خرابی وصل است
+          $(mark $A 'اپ VOICE GRAPH')
+          $(mark $R 'صفحهٔ ثبت‌نام')
+          $(mark $P 'پنل')
+          از این به بعد هر ۱۵ دقیقه چک می‌کنم و فقط اگر چیزی خراب شد پیام می‌دهم."; fi
+          if [ "$A$R$P" = 111 ]; then
+            if [ "$ALERTED" = 1 ]; then mins=$(( (now - SINCE) / 60 )); send "✅ دوباره سالم شد
+          همه‌چیز از ساعت $(tt $now) جواب می‌دهد
+          مدت قطعی: حدود $mins دقیقه"; fi
+            FAILS=0; ALERTED=0; SINCE=0
+          else
+            [ "$FAILS" = 0 ] && SINCE=$now; FAILS=$((FAILS + 1))
+            if [ "$FAILS" -ge 2 ] && [ "$ALERTED" = 0 ]; then send "🚨 بخشی از سایت جواب نمی‌دهد
+          از ساعت $(tt $SINCE) · دو بار پشت سر هم چک شد
+          $(mark $A 'اپ VOICE GRAPH')
+          $(mark $R 'صفحهٔ ثبت‌نام')
+          $(mark $P 'پنل')
+          کاری لازم نیست بکنی؛ همین پیام را برای Claude بفرست تا بررسی کند."; ALERTED=1; fi
+          fi
+          printf 'FAILS=%s\nALERTED=%s\nSINCE=%s\n' "$FAILS" "$ALERTED" "$SINCE" > state/s
+      - name: Save state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: state
+          key: watch-state-${{ github.run_id }}
